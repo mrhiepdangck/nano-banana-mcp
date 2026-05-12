@@ -5,7 +5,6 @@ HTTP/SSE transport for Claude.ai compatibility
 """
 
 import os
-import asyncio
 import httpx
 from mcp.server import Server
 from mcp.server.sse import SseServerTransport
@@ -17,8 +16,6 @@ from mcp import types
 import uvicorn
 
 app = Server("nano-banana-mcp")
-
-GOOGLE_API_KEY = os.environ.get("GOOGLE_API_KEY", "")
 
 MODELS = {
     "nano-banana": "gemini-2.5-flash-image",
@@ -32,14 +29,11 @@ async def list_tools() -> list[types.Tool]:
     return [
         types.Tool(
             name="generate_image",
-            description=(
-                "Generate images using Google's Nano Banana models (Gemini Image). "
-                "Supports Nano Banana, Nano Banana Pro, and Nano Banana 2."
-            ),
+            description="Generate images using Google Nano Banana models (Gemini Image).",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "prompt": {"type": "string", "description": "Text description of the image"},
+                    "prompt": {"type": "string"},
                     "model": {
                         "type": "string",
                         "enum": ["nano-banana", "nano-banana-pro", "nano-banana-2"],
@@ -76,8 +70,10 @@ async def list_tools() -> list[types.Tool]:
 
 @app.call_tool()
 async def call_tool(name: str, arguments: dict) -> list:
-    if not GOOGLE_API_KEY:
-        return [types.TextContent(type="text", text="Error: GOOGLE_API_KEY not set.")]
+    # Read API key fresh every call
+    api_key = os.environ.get("GOOGLE_API_KEY", "")
+    if not api_key:
+        return [types.TextContent(type="text", text="Error: GOOGLE_API_KEY environment variable not set.")]
 
     if name == "list_models":
         return [types.TextContent(type="text", text=(
@@ -88,18 +84,18 @@ async def call_tool(name: str, arguments: dict) -> list:
         ))]
 
     if name == "generate_image":
-        return await _generate_image(arguments)
+        return await _generate_image(arguments, api_key)
 
     if name == "edit_image":
-        return await _edit_image(arguments)
+        return await _edit_image(arguments, api_key)
 
     return [types.TextContent(type="text", text=f"Unknown tool: {name}")]
 
 
-async def _call_gemini(model_id: str, payload: dict) -> list:
+async def _call_gemini(model_id: str, payload: dict, api_key: str) -> list:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
     async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(url, json=payload, params={"key": GOOGLE_API_KEY})
+        resp = await client.post(url, json=payload, params={"key": api_key})
 
     if resp.status_code != 200:
         return [types.TextContent(type="text", text=f"API Error {resp.status_code}: {resp.text}")]
@@ -117,21 +113,21 @@ async def _call_gemini(model_id: str, payload: dict) -> list:
             elif "text" in part:
                 results.append(types.TextContent(type="text", text=part["text"]))
     except (KeyError, IndexError) as e:
-        return [types.TextContent(type="text", text=f"Parse error: {e}")]
+        return [types.TextContent(type="text", text=f"Parse error: {e}\nResponse: {data}")]
 
     return results or [types.TextContent(type="text", text="No image returned.")]
 
 
-async def _generate_image(args: dict) -> list:
+async def _generate_image(args: dict, api_key: str) -> list:
     model_id = MODELS[args.get("model", "nano-banana-pro")]
     payload = {
         "contents": [{"parts": [{"text": args["prompt"]}]}],
         "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]}
     }
-    return await _call_gemini(model_id, payload)
+    return await _call_gemini(model_id, payload, api_key)
 
 
-async def _edit_image(args: dict) -> list:
+async def _edit_image(args: dict, api_key: str) -> list:
     model_id = MODELS[args.get("model", "nano-banana-2")]
     payload = {
         "contents": [{"parts": [
@@ -140,7 +136,7 @@ async def _edit_image(args: dict) -> list:
         ]}],
         "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]}
     }
-    return await _call_gemini(model_id, payload)
+    return await _call_gemini(model_id, payload, api_key)
 
 
 def create_starlette_app(mcp_server: Server) -> Starlette:
@@ -163,6 +159,6 @@ def create_starlette_app(mcp_server: Server) -> Starlette:
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8000))
+    port = int(os.environ.get("PORT", 8080))
     starlette_app = create_starlette_app(app)
     uvicorn.run(starlette_app, host="0.0.0.0", port=port)
